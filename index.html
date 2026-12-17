@@ -253,6 +253,9 @@
       .intro-sound .dot{width:9px;height:9px;border-radius:50%;background:var(--muted);flex:none}
       .intro-sound.on{border-color:var(--green)}
       .intro-sound.on .dot{background:var(--green);box-shadow:0 0 8px rgba(34,197,94,.9)}
+      /* Après la coupure finale de l'intro : bouton neutre « Son coupé ». */
+      .intro-sound.off{border-color:var(--line);color:var(--muted)}
+      .intro-sound.off .dot{background:var(--muted2);box-shadow:none}
       .intro-replay{margin:14px auto 2px}
       @media (max-width:640px){.intro{padding:48px 6px 14px}.intro-car{width:49.5%}}
       /* ---------- QR codes des entrées ---------- */
@@ -2366,34 +2369,110 @@
        1re voiture pendant toute son arrivée de face (2→4,6 s) puis COUPURE
        NETTE, et SEULEMENT APRÈS, ronronnement fort de la 2e voiture
        pendant son arrivée (4,6→7,2 s) puis COUPURE NETTE. Les deux moteurs
-       ne se chevauchent jamais, et ensuite plus aucun son, définitivement
-       (aucune boucle).
-       Les navigateurs interdisent le son avant un premier geste : les
-       bruitages ne jouent que si le visiteur a activé le son (bouton
-       « Activer le son » de l'intro). S'il l'active pendant l'intro, les
-       bruitages rejoignent la séquence à partir de ce moment-là ; s'il ne
-       l'active jamais, l'intro se joue en silence et le bouton
-       « Rejouer l'intro avec le son » apparaît à la fin. */
+       ne se chevauchent jamais.
+       DÉMARRAGE AUTOMATIQUE : dès l'ouverture de la page, le contexte
+       audio est créé et son démarrage est tenté immédiatement, sans clic
+       (tryAutoStartIntro). Si le navigateur l'autorise (visiteur déjà
+       venu, par exemple), les ronronnements jouent tout seuls. Si le
+       navigateur bloque le son automatique (règle avant tout premier
+       clic), aucun message d'erreur : le bouton « Activer le son » reste
+       bien visible pendant l'intro et son clic rejoint la phase en cours.
+       COUPURE TOTALE ET DÉFINITIVE À LA FIN : quand la deuxième voiture
+       est en place (7,2 s, séquence close à 7,4 s), killIntroAudio met le
+       gain général à zéro, arrête TOUTES les sources et FERME le contexte
+       audio : aucun souffle, ronronnement résiduel ou boucle ne peut
+       continuer ni repartir. Même coupure si l'utilisateur quitte la page
+       des accès, change d'onglet ou passe l'intro ; au retour sur
+       l'onglet, rien ne redémarre jamais. */
     var INTRO_CAR1_START = 2000, INTRO_CAR1_END = 4600, INTRO_CAR2_END = 7200, INTRO_END = 7400;
-    var introArmed = false, introCtx = null, introTimers = [], introBurst = null, introStartAt = 0, introDone = false;
+    var introArmed = false, introCtx = null, introMaster = null, introTimers = [], introBurst = null, introStartAt = 0, introDone = false;
+    var introSilenced = false, introHeard = false;
     function clearIntroTimers(){ for (var i=0;i<introTimers.length;i++) clearTimeout(introTimers[i]); introTimers = []; }
+    /* Crée (une seule fois) le contexte audio de l'intro et son gain
+       général (introMaster), par lequel passent TOUTES les salves moteur :
+       mettre ce gain à zéro coupe tout d'un coup. Ne lève jamais
+       d'erreur : en cas d'échec, l'intro reste simplement silencieuse. */
+    function ensureIntroCtx(){
+      if (introCtx) return introCtx;
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      try {
+        introCtx = new AC();
+        introMaster = introCtx.createGain();
+        introMaster.gain.value = 1;
+        introMaster.connect(introCtx.destination);
+        introCtx.onstatechange = function(){
+          if (!introCtx) return;
+          if (introCtx.state === "running" && introArmed && !introSilenced) introHeard = true;
+          if (introSilenced) { killIntroAudio(); return; }
+          refreshIntroBtn();
+        };
+      } catch(e){ introCtx = null; introMaster = null; }
+      return introCtx;
+    }
+    /* Arrête la salve moteur en cours : gain de la salve à zéro et stop()
+       sur CHACUNE de ses sources — inventaire complet d'une salve :
+       o1, o2, oSub (oscillateurs), noise (bruit d'échappement, en boucle)
+       et lfo (oscillateur de pulsation). Aucune autre source n'existe. */
     function stopIntroBurst(){
       if (!introBurst) return;
+      var b = introBurst; introBurst = null;
       try {
         var t = introCtx ? introCtx.currentTime : 0;
-        introBurst.gain.gain.cancelScheduledValues(t);
-        introBurst.gain.gain.setTargetAtTime(0.0001, t, 0.005);
-        for (var i=0;i<introBurst.oscs.length;i++) { try { introBurst.oscs[i].stop(t + 0.05); } catch(e){} }
+        if (b.gain) {
+          b.gain.gain.cancelScheduledValues(t);
+          b.gain.gain.setTargetAtTime(0.0001, t, 0.005);
+        }
+        for (var i=0;i<b.oscs.length;i++) { try { b.oscs[i].stop(t + 0.05); } catch(e){} }
+        setTimeout(function(){
+          try { if (b.gain) b.gain.disconnect(); } catch(e){}
+          try { if (b.comp) b.comp.disconnect(); } catch(e){}
+        }, 150);
       } catch(e){}
-      introBurst = null;
     }
-    function stopIntroAll(){ clearIntroTimers(); stopIntroBurst(); }
+    /* COUPURE TOTALE ET DÉFINITIVE : timers annulés, salve arrêtée (toutes
+       ses sources), gain général à zéro puis débranché, et contexte audio
+       FERMÉ. Un contexte fermé ne peut plus produire ni reprendre aucun
+       son : le silence est définitif, quoi qu'il arrive ensuite. */
+    function killIntroAudio(){
+      introSilenced = true;
+      introDone = true;
+      clearIntroTimers();
+      stopIntroBurst();
+      var ctx = introCtx;
+      introCtx = null;
+      if (introMaster) {
+        try {
+          var mt = ctx ? ctx.currentTime : 0;
+          introMaster.gain.cancelScheduledValues(mt);
+          introMaster.gain.setValueAtTime(0, mt);
+          introMaster.disconnect();
+        } catch(e){}
+        introMaster = null;
+      }
+      if (ctx) {
+        try { ctx.onstatechange = null; } catch(e){}
+        if (ctx.state !== "closed") {
+          try {
+            var p = ctx.close();
+            if (p && p.catch) p.catch(function(){
+              try { ctx.suspend(); } catch(e){}
+            });
+          } catch(e){
+            try { ctx.suspend(); } catch(e2){}
+          }
+        }
+      }
+    }
+    function stopIntroAll(){ killIntroAudio(); }
     function engineBurst(durMs){
-      if (!introArmed) return;
-      var AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      if (!introCtx) { try { introCtx = new AC(); } catch(e){ return; } }
-      if (introCtx.state === "suspended") introCtx.resume();
+      /* Après la coupure finale, plus aucune salve ne peut repartir. */
+      if (!introArmed || introSilenced || introDone) return;
+      var ctx0 = ensureIntroCtx();
+      if (!ctx0) return;
+      if (ctx0.state === "suspended") {
+        try { var rp = ctx0.resume(); if (rp && rp.catch) rp.catch(function(){}); } catch(e){}
+      }
       stopIntroBurst();
       try {
         var ctx = introCtx, t0 = ctx.currentTime, dur = Math.max(durMs/1000, 0.1);
@@ -2407,7 +2486,9 @@
         var comp = ctx.createDynamicsCompressor();
         comp.threshold.value = -14; comp.knee.value = 18; comp.ratio.value = 12;
         comp.attack.value = 0.003; comp.release.value = 0.24;
-        comp.connect(ctx.destination);
+        /* La salve passe par le gain général de l'intro : c'est lui que la
+           coupure finale met à zéro avant de fermer le contexte. */
+        comp.connect(introMaster || ctx.destination);
         var gain = ctx.createGain();
         gain.gain.setValueAtTime(0.0001, t0);
         gain.gain.exponentialRampToValueAtTime(0.5, t0 + 0.22);
@@ -2449,14 +2530,19 @@
            chevauchement entre les deux, et plus aucun son après la fin. */
         gain.gain.setValueAtTime(0.5, Math.max(tEnd - 0.012, t0 + 0.23));
         gain.gain.linearRampToValueAtTime(0.0001, tEnd);
+        /* Inventaire complet des sources de la salve : o1, o2, oSub,
+           noise (boucle) et lfo — toutes démarrées ici, toutes arrêtées
+           à tEnd, et stopIntroBurst/killIntroAudio les arrêtent aussi. */
         var nodes = [o1, o2, oSub, noise, lfo];
         for (var k=0;k<nodes.length;k++) { nodes[k].start(t0); nodes[k].stop(tEnd + 0.03); }
-        introBurst = { gain: gain, oscs: nodes };
-        introTimers.push(setTimeout(function(){ introBurst = null; }, durMs + 120));
+        introBurst = { gain: gain, comp: comp, oscs: nodes };
+        (function(b){
+          introTimers.push(setTimeout(function(){ if (introBurst === b) introBurst = null; }, durMs + 120));
+        })(introBurst);
       } catch(e){ introBurst = null; }
     }
     function scheduleIntroSounds(){
-      if (!introArmed) return;
+      if (!introArmed || introSilenced || introDone) return;
       var elapsed = performance.now() - introStartAt;
       var phases = [[INTRO_CAR1_START, INTRO_CAR1_END],[INTRO_CAR1_END, INTRO_CAR2_END]];
       for (var i=0;i<phases.length;i++) {
@@ -2469,53 +2555,98 @@
       }
     }
     function refreshIntroBtn(){
+      var audible = !!(introArmed && !introSilenced && introCtx && introCtx.state === "running");
+      var cut = introSilenced || introDone;
       var btns = document.querySelectorAll("[data-intro-sound]");
       for (var i=0;i<btns.length;i++) {
-        btns[i].className = introArmed ? "intro-sound on" : "intro-sound";
-        btns[i].setAttribute("aria-pressed", introArmed ? "true" : "false");
-        btns[i].innerHTML = introArmed
+        btns[i].className = audible ? "intro-sound on" : (cut ? "intro-sound off" : "intro-sound");
+        btns[i].setAttribute("aria-pressed", audible ? "true" : "false");
+        btns[i].innerHTML = audible
           ? '<span aria-hidden="true">🔊</span><span class="dot" aria-hidden="true"></span>Son activé'
-          : '<span aria-hidden="true">🔊</span><span class="dot" aria-hidden="true"></span>Activer le son';
+          : (cut
+            ? '<span aria-hidden="true">🔇</span><span class="dot" aria-hidden="true"></span>Son coupé'
+            : '<span aria-hidden="true">🔊</span><span class="dot" aria-hidden="true"></span>Activer le son');
       }
     }
     function showReplayBtn(){
       var b = document.querySelector("[data-intro-replay]");
       if (b) b.hidden = false;
     }
+    /* DÉMARRAGE AUTOMATIQUE, tenté dès l'ouverture de la page, sans clic :
+       le contexte est créé tout de suite et resume() est appelé. Si le
+       navigateur autorise le son automatique, le contexte passe à
+       « running » et les ronronnements joueront aux phases prévues. S'il
+       le bloque, le contexte reste suspendu, le bouton « Activer le son »
+       reste affiché comme solution de repli, et aucune erreur n'est
+       montrée (le rejet éventuel de resume() est absorbé en silence). */
+    function tryAutoStartIntro(){
+      introArmed = true;
+      var ctx = ensureIntroCtx();
+      if (!ctx) { introArmed = false; return; }
+      if (ctx.state === "running") introHeard = true;
+      try {
+        var p = ctx.resume();
+        if (p && p.then) {
+          p.then(function(){
+            /* Si la coupure finale est déjà passée entre-temps, on
+               referme aussitôt : le silence reste définitif. */
+            if (introSilenced) { killIntroAudio(); return; }
+            if (ctx.state === "running") introHeard = true;
+            refreshIntroBtn();
+          }).catch(function(){ refreshIntroBtn(); });
+        }
+      } catch(e){}
+      refreshIntroBtn();
+    }
+    /* FIN EXACTE DE LA PRÉSENTATION (deuxième voiture en place) :
+       coupure totale et définitive, puis silence complet pour de bon.
+       Si le son n'a jamais pu être entendu (démarrage automatique bloqué
+       et aucun clic), on propose de revoir l'intro avec les bruitages. */
+    function finishIntro(){
+      var heard = introHeard;
+      killIntroAudio();
+      refreshIntroBtn();
+      if (!heard) showReplayBtn();
+    }
     function startIntro(){
-      stopIntroAll();
+      killIntroAudio();
+      introSilenced = false;
       introDone = false;
+      introHeard = false;
       introStartAt = performance.now();
+      tryAutoStartIntro();
       refreshIntroBtn();
       scheduleIntroSounds();
-      introTimers.push(setTimeout(function(){
-        introDone = true;
-        /* Séquence terminée : silence définitif. Si le son n'a jamais été
-           activé, on propose de revoir l'intro avec les bruitages. */
-        if (!introArmed) showReplayBtn();
-      }, INTRO_END));
+      introTimers.push(setTimeout(finishIntro, INTRO_END));
     }
     function armIntroSound(){
+      /* Après la coupure finale, ce bouton ne relance rien : il propose
+         seulement de rejouer l'intro entière (geste volontaire). */
+      if (introSilenced || introDone) { showReplayBtn(); return; }
       introArmed = true;
-      /* Créer le contexte audio DANS le geste de l'utilisateur (clic),
-         sinon le navigateur le laisse suspendu. */
-      var AC = window.AudioContext || window.webkitAudioContext;
-      if (AC && !introCtx) { try { introCtx = new AC(); } catch(e){} }
-      if (introCtx && introCtx.state === "suspended") introCtx.resume();
+      /* Relancer le contexte DANS le geste de l'utilisateur (clic),
+         sinon le navigateur le laisse suspendu. Le clic rejoint la phase
+         en cours : la salve restante est reprogrammée à partir de là. */
+      var ctx = ensureIntroCtx();
+      if (ctx && ctx.state === "suspended") {
+        try { var p = ctx.resume(); if (p && p.catch) p.catch(function(){}); } catch(e){}
+      }
+      if (ctx && ctx.state === "running") introHeard = true;
       refreshIntroBtn();
-      if (introDone) { showReplayBtn(); return; }
       clearIntroTimers();
       scheduleIntroSounds();
       var elapsed = performance.now() - introStartAt;
       if (elapsed < INTRO_END) {
-        introTimers.push(setTimeout(function(){ introDone = true; }, INTRO_END - elapsed));
+        introTimers.push(setTimeout(finishIntro, INTRO_END - elapsed));
+      } else {
+        finishIntro();
       }
     }
     function replayIntro(){
-      introArmed = true;
-      var AC = window.AudioContext || window.webkitAudioContext;
-      if (AC && !introCtx) { try { introCtx = new AC(); } catch(e){} }
-      if (introCtx && introCtx.state === "suspended") introCtx.resume();
+      /* Rejeu volontaire et complet : nouveau contexte neuf (l'ancien a
+         été fermé par la coupure finale), animations relancées de zéro. */
+      introSilenced = false;
+      introDone = false;
       var el = document.getElementById("introScene");
       if (el && el.parentNode) {
         /* Cloner la scène relance toutes ses animations CSS depuis zéro. */
@@ -2524,6 +2655,17 @@
       }
       startIntro();
     }
+    /* Quitter ou masquer l'onglet pendant l'intro = coupure totale, et au
+       retour sur l'onglet on ne relance RIEN : la page des accès reste
+       dans un silence complet, quoi qu'il arrive. Même coupure quand la
+       page se ferme ou se quitte (pagehide). */
+    document.addEventListener("visibilitychange", function(){
+      if (document.hidden) {
+        if (introCtx || introBurst) { killIntroAudio(); refreshIntroBtn(); }
+      }
+      /* visible à nouveau : aucun redémarrage de son, jamais. */
+    });
+    window.addEventListener("pagehide", function(){ killIntroAudio(); });
 
     /* ================= Routeur ================= */
     function route(){
