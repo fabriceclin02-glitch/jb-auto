@@ -1,0 +1,25 @@
+name: Remplacer index.html
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  replace-index:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Remplacer index.html par la nouvelle version
+        run: |
+          cp jb-auto-version-github-pages.html index.html
+          ls -l index.html jb-auto-version-github-pages.html
+          cmp jb-auto-version-github-pages.html index.html && echo "Fichiers identiques"
+      - name: Committer index.html mis a jour
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add index.html
+          git diff --cached --quiet || git commit -m "Mettre a jour index.html - nouvelle version du site avec Boutique JB Eclat"
+          git push
