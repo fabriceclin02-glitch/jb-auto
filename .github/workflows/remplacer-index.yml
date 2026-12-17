@@ -1,0 +1,21 @@
+name: Remplacer index.html
+
+on:
+  workflow_dispatch:
+
+jobs:
+  remplacer-index:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+      - name: Remplacer index.html par la nouvelle version
+        run: |
+          cp jb-auto-version-github-pages.html index.html
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add index.html
+          git diff --cached --quiet || git commit -m "Remplacer index.html par la derniere version du site JB Auto"
+          git push
