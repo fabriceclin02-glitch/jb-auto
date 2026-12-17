@@ -1,0 +1,28 @@
+name: Mettre à jour index.html
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-index:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Remplacer index.html par la version finale
+        run: |
+          cp jb-auto-version-github-pages.html index.html
+          cmp jb-auto-version-github-pages.html index.html && echo "index.html identique à la version source"
+      - name: Committer index.html si modifié
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add index.html
+          if git diff --cached --quiet; then
+            echo "Aucun changement à committer"
+          else
+            git commit -m "Remplacer index.html par la dernière version du site JB Auto"
+            git push
+          fi
