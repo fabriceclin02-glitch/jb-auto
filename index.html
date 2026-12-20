@@ -64,8 +64,10 @@
       .brand{display:flex;align-items:center;gap:12px;text-decoration:none;color:var(--text);margin-right:auto}
       .brand img{height:64px;width:auto}
       /* Cadre-anneau tournant autour du logo d'en-tête (en haut à gauche,
-         présent sur toutes les pages). Deux couleurs seulement : rouge
-         orangé et bleu, en arcs alternés. */
+         présent sur toutes les pages). Mêmes couleurs que le logo rond :
+         orangé et jaune, tons or/dorés uniquement — aucun bleu, aucun
+         vert, aucun violet, aucun rouge. Dégradé continu orangé → jaune
+         → or → orangé, en boucle fermée. */
       .logo-frame{position:relative;display:inline-grid;place-items:center;border-radius:16px;overflow:hidden;padding:6px;flex:none}
       /* Rotation RÉELLE, continue et complète, dans le sens horaire (de la
          gauche vers la droite en passant par le haut). La couche colorée
@@ -73,11 +75,12 @@
          cadre — plus grand que la diagonale du cadre : à n'importe quel
          angle, elle couvre tout le pourtour, donc l'anneau n'est jamais
          coupé ni interrompu (un rectangle tournant, lui, laissait les
-         extrémités du cadre à nu à 90°). Aucun filtre de teinte : le rouge
-         orangé et le bleu restent purs pendant toute la rotation. */
+         extrémités du cadre à nu à 90°). Le dégradé conique orangé/jaune/or
+         tourne avec la couche : les tons dorés défilent en continu autour
+         du logo pendant toute la rotation, sans jamais se couper. */
       .logo-frame::before{
         content:"";position:absolute;top:50%;left:50%;width:200%;aspect-ratio:1/1;
-        background:conic-gradient(from 0deg,#ff5a1f 0deg,#ff5a1f 72deg,#2f6bff 108deg,#2f6bff 162deg,#ff5a1f 198deg,#ff5a1f 252deg,#2f6bff 288deg,#2f6bff 342deg,#ff5a1f 360deg);
+        background:conic-gradient(from 0deg,#ffd400 0deg,#ffb700 45deg,#ff8a00 90deg,#ff9e1b 135deg,#ffd94d 180deg,#d4af37 225deg,#ff7a00 270deg,#ffc21c 315deg,#ffd400 360deg);
         animation:frameSpin 3.2s linear infinite;
       }
       @keyframes frameSpin{from{transform:translate(-50%,-50%) rotate(0deg)}to{transform:translate(-50%,-50%) rotate(360deg)}}
@@ -812,10 +815,161 @@
       '</div>';
     }
 
+    /* ============ Bruitage d'intro : les moteurs des deux voitures ============
+       (Fab, 2026-12-20 14:19 — remplace l'idée d'« accord chaud » : PAS de
+       musique, un bruitage RÉALISTE de voitures qui arrivent, calé sur
+       l'animation visuelle existante. C'est le SEUL son du site.)
+       Chronologie visuelle de l'intro : logo 0→2 s, voiture 1 qui arrive
+       2→4,6 s, voiture 2 qui arrive 4,6→7,2 s. Séquence sonore exacte :
+       (1) moteur 1 : grondement grave + souffle, régime et intensité qui
+       MONTENT progressivement pendant l'arrivée de la voiture 1, puis
+       COUPURE NETTE (fondu de quelques millisecondes) à son arrivée
+       complète ; (2) moteur 2 : exactement la même chose pour la
+       voiture 2, puis coupure nette ; (3) ensuite, PLUS AUCUN SON sur
+       tout le site. Les deux moteurs ne se chevauchent JAMAIS (le second
+       ne démarre qu'après la coupure du premier, avec un micro-silence
+       de 60 ms qui rend la coupure audible). Aucune boucle, aucun son de
+       fond, aucun autre son nulle part. Généré en WebAudio, aucun fichier.
+       Si le navigateur bloque le son automatique au chargement, on ne
+       force rien : la séquence démarre à la première interaction
+       (clic / toucher / touche), synchronisée au mieux avec la phase
+       visuelle en cours — moteur raccourci et déjà « en régime » si la
+       voiture correspondante est déjà en train d'arriver, second moteur
+       seul si la première voiture est déjà là, séquence complète si
+       l'intro visuelle est déjà terminée. Jamais de rejeu ensuite :
+       le garde-fou introSound.started / claimed bloque toute relance,
+       y compris lors des re-rendus de la page des accès. */
+    var introSound = { started:false, claimed:false, ctx:null, introStart:0, armed:false };
+    function introEngineBurst(ctx, when, duration, progress){
+      var dur = Math.max(0.35, duration);
+      var p0 = Math.min(0.85, Math.max(0, progress || 0));
+      var filter = ctx.createBiquadFilter();
+      filter.type = "lowpass"; filter.Q.value = 1.6;
+      filter.frequency.setValueAtTime(240 + 420 * p0, when);
+      filter.frequency.linearRampToValueAtTime(880, when + dur);
+      var master = ctx.createGain();
+      /* Montée progressive en intensité, puis COUPURE FRANCHE en 8 ms. */
+      master.gain.setValueAtTime(0.001, when);
+      master.gain.exponentialRampToValueAtTime(0.22, when + dur - 0.01);
+      master.gain.setValueAtTime(0.22, when + dur - 0.008);
+      master.gain.linearRampToValueAtTime(0.0001, when + dur);
+      filter.connect(master); master.connect(ctx.destination);
+      var f0 = 52 + 58 * p0, f1 = 118;
+      function voice(type, mult, detune, level){
+        var o = ctx.createOscillator(); o.type = type; o.detune.value = detune;
+        o.frequency.setValueAtTime(f0 * mult, when);
+        o.frequency.linearRampToValueAtTime(f1 * mult, when + dur);
+        var g = ctx.createGain(); g.gain.value = level;
+        o.connect(g); g.connect(filter); o.start(when); o.stop(when + dur + 0.05);
+        return o;
+      }
+      /* Grondement grave : fondamentale en dents de scie, sous-oscillateur
+         carré à l'octave inférieure, et une voix légèrement désaccordée
+         dont le battement avec la première donne la rugosité du moteur. */
+      voice("sawtooth", 1, 0, 0.50);
+      voice("square", 0.5, 0, 0.34);
+      voice("sawtooth", 1.01, 9, 0.22);
+      /* Souffle d'échappement / d'air : bruit blanc en bande passante qui
+         s'ouvre avec le régime. */
+      var bufLen = Math.max(1, Math.floor(ctx.sampleRate * dur));
+      var buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+      var data = buf.getChannelData(0);
+      for (var bi = 0; bi < bufLen; bi++) data[bi] = Math.random() * 2 - 1;
+      var noise = ctx.createBufferSource(); noise.buffer = buf; noise.loop = false;
+      var bp = ctx.createBiquadFilter(); bp.type = "bandpass"; bp.Q.value = 0.7;
+      bp.frequency.setValueAtTime(320 + 300 * p0, when);
+      bp.frequency.linearRampToValueAtTime(760, when + dur);
+      var gN = ctx.createGain(); gN.gain.value = 0.16;
+      noise.connect(bp); bp.connect(gN); gN.connect(filter);
+      noise.start(when); noise.stop(when + dur + 0.05);
+      /* Irrégularité du régime : LFO qui accélère sur la fréquence du filtre. */
+      var lfo = ctx.createOscillator(); lfo.type = "sine";
+      lfo.frequency.setValueAtTime(19 + 10 * p0, when);
+      lfo.frequency.linearRampToValueAtTime(31, when + dur);
+      var lfoG = ctx.createGain(); lfoG.gain.value = 38;
+      lfo.connect(lfoG); lfoG.connect(filter.frequency);
+      lfo.start(when); lfo.stop(when + dur + 0.05);
+    }
+    function runIntroEngineSequence(ctx){
+      var now = ctx.currentTime + 0.05;
+      var gap = 0.06;
+      var elapsed = introSound.introStart ? ((window.performance && performance.now ? performance.now() : Date.now()) - introSound.introStart) / 1000 : 99;
+      var total = 0;
+      if (elapsed < 2) {
+        var wait = 2 - elapsed, t1 = now + wait;
+        introEngineBurst(ctx, t1, 2.6, 0);
+        introEngineBurst(ctx, t1 + 2.6 + gap, 2.6, 0);
+        total = wait + 2.6 + gap + 2.6;
+      } else if (elapsed < 4.6) {
+        var rem1 = 4.6 - elapsed;
+        introEngineBurst(ctx, now, rem1, 1 - rem1 / 2.6);
+        introEngineBurst(ctx, now + rem1 + gap, 2.6, 0);
+        total = rem1 + gap + 2.6;
+      } else if (elapsed < 7.2) {
+        var rem2 = 7.2 - elapsed;
+        introEngineBurst(ctx, now, rem2, 1 - rem2 / 2.6);
+        total = rem2;
+      } else {
+        introEngineBurst(ctx, now, 2.6, 0);
+        introEngineBurst(ctx, now + 2.6 + gap, 2.6, 0);
+        total = 2.6 + gap + 2.6;
+      }
+      setTimeout(function(){ try { ctx.close(); } catch(e){} }, Math.round((total + 0.4) * 1000));
+    }
+    function onFirstIntroInteraction(){ tryStartIntroSound(true); }
+    function armIntroSound(){
+      if (introSound.armed) return; introSound.armed = true;
+      document.addEventListener("pointerdown", onFirstIntroInteraction, true);
+      document.addEventListener("touchstart", onFirstIntroInteraction, true);
+      document.addEventListener("click", onFirstIntroInteraction, true);
+      document.addEventListener("keydown", onFirstIntroInteraction, true);
+    }
+    function disarmIntroSound(){
+      introSound.armed = false;
+      document.removeEventListener("pointerdown", onFirstIntroInteraction, true);
+      document.removeEventListener("touchstart", onFirstIntroInteraction, true);
+      document.removeEventListener("click", onFirstIntroInteraction, true);
+      document.removeEventListener("keydown", onFirstIntroInteraction, true);
+    }
+    function tryStartIntroSound(fromGesture){
+      if (introSound.started || introSound.claimed) return;
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!introSound.ctx) { try { introSound.ctx = new AC(); } catch(e){ return; } }
+      var ctx = introSound.ctx;
+      if (ctx.state === "running") {
+        introSound.claimed = true; introSound.started = true;
+        disarmIntroSound(); runIntroEngineSequence(ctx); return;
+      }
+      if (!fromGesture) {
+        /* Son automatique bloqué : on ne force rien, on arme le départ
+           à la première interaction. Si le resume() finit par passer
+           (engagement préalable du visiteur), on démarre quand même. */
+        armIntroSound();
+        var p0 = null; try { p0 = ctx.resume(); } catch(e){}
+        if (p0 && p0.then) p0.then(function(){
+          if (ctx.state === "running" && !introSound.started && !introSound.claimed) {
+            introSound.claimed = true; introSound.started = true;
+            disarmIntroSound(); runIntroEngineSequence(ctx);
+          }
+        });
+        return;
+      }
+      introSound.claimed = true;
+      var p = null; try { p = ctx.resume(); } catch(e){}
+      var launch = function(){
+        if (introSound.started) return;
+        if (ctx.state !== "running") { introSound.claimed = false; armIntroSound(); return; }
+        introSound.started = true; disarmIntroSound(); runIntroEngineSequence(ctx);
+      };
+      if (p && p.then) p.then(launch); else launch();
+    }
+
     /* Intro de la PAGE DES ACCÈS uniquement (la scène .duel du site ne
        change pas) : logo qui grandit, puis deux voitures DE FACE qui
        arrivent l'une après l'autre. Jouée une fois, sans boucle. */
     function introScene(){
+      introSound.introStart = (window.performance && performance.now) ? performance.now() : Date.now();
       /* Étincelles dorées réparties tout autour du rond du logo : 16
          positions sur un cercle un peu plus grand que le rond, chacune
          avec son délai (elles n'apparaissent qu'à partir de 2 s, quand le
@@ -913,6 +1067,10 @@
         '<div class="hub-note"><h3>Coordonnées du garage</h3><p>' + esc(s.address) + ' · ☎ <a href="tel:+33623055962">' + esc(s.phone) + '</a> · ✉ <a href="mailto:' + esc(s.email) + '">' + esc(s.email) + '</a><br/>' + esc(s.hours) + '</p></div>' +
       '</div></main>' + footer();
       window.scrollTo(0,0);
+      /* Départ du bruitage d'intro (moteurs des deux voitures, voir
+         introEngineBurst) : tentative au chargement, sinon première
+         interaction. Une seule fois pour toute la session. */
+      tryStartIntroSound(false);
     }
 
     /* ================= Le site public ================= */
@@ -2456,9 +2614,12 @@
       }
     });
 
-    /* Site 100 % silencieux (ordre de Fab, 2026-12-19) : aucun moteur
-       audio, aucun élément sonore, aucun déclencheur de son — l'intro
-       reste purement visuelle (logo, voitures, étincelles). */
+    /* Silence partout, SAUF la seule exception ordonnée par Fab le
+       2026-12-20 14:19 : le bruitage des deux moteurs pendant l'intro
+       de la page des accès (voir introEngineBurst ci-dessus — deux
+       montées de régime, deux coupures nettes, joué une seule fois,
+       jamais en boucle). Aucun autre son nulle part : aucun son de
+       bouton, de notification ou de fond, sur aucune page. */
 
     /* ================= Pages légales (#/conditions-utilisation, #/cgv) =================
        Textes rédigés pour JB Auto : entreprise individuelle de Johnny
