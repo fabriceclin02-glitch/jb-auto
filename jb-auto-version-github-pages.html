@@ -944,16 +944,41 @@
        ne démarre qu'après la coupure du premier, avec un micro-silence
        de 60 ms qui rend la coupure audible). Aucune boucle, aucun son de
        fond, aucun autre son nulle part. Généré en WebAudio, aucun fichier.
-       Si le navigateur bloque le son automatique au chargement, on ne
-       force rien : la séquence démarre à la première interaction
-       (clic / toucher / touche), synchronisée au mieux avec la phase
-       visuelle en cours — moteur raccourci et déjà « en régime » si la
-       voiture correspondante est déjà en train d'arriver, second moteur
-       seul si la première voiture est déjà là, séquence complète si
-       l'intro visuelle est déjà terminée. Jamais de rejeu ensuite :
-       le garde-fou introSound.started / claimed bloque toute relance,
-       y compris lors des re-rendus de la page des accès. */
-    var introSound = { started:false, claimed:false, ctx:null, introStart:0, armed:false };
+       RÈGLE STRICTE (Fab, 2026-12-20 — bug « des bruits reviennent
+       après l'intro ») : le bruitage ne peut démarrer QUE pendant la
+       fenêtre de l'animation d'intro du PREMIER chargement de la page
+       (0 → 7,2 s après l'ouverture), une seule fois. Si le navigateur
+       bloque le son automatique et que la première interaction arrive
+       pendant cette fenêtre, la séquence démarre resynchronisée sur la
+       phase visuelle en cours (moteur raccourci, second moteur seul…).
+       Si la première interaction arrive APRÈS la fin de la fenêtre, le
+       son est simplement ABANDONNÉ pour ce chargement de page : aucune
+       branche ne rejoue la séquence après coup. À la fin de la fenêtre
+       (ou dès que l'utilisateur quitte l'intro par la navigation), le
+       contexte audio est fermé, tous les écouteurs liés au son sont
+       retirés et introSound.dead passe à true : plus AUCUN code du site
+       ne peut créer de son jusqu'au prochain rechargement complet de
+       la page — et même alors, uniquement dans la fenêtre de l'intro.
+       introStart est figé au chargement de la page : il n'est JAMAIS
+       réinitialisé par un re-rendu de la page des accès. */
+    var INTRO_WINDOW_S = 7.2;
+    var introSound = { started:false, claimed:false, dead:false, ctx:null, armed:false, killTimer:null,
+      introStart:(window.performance && performance.now) ? performance.now() : Date.now() };
+    function introElapsed(){
+      return ((window.performance && performance.now ? performance.now() : Date.now()) - introSound.introStart) / 1000;
+    }
+    /* Verrou définitif pour ce chargement de page : ferme le contexte
+       audio, retire les écouteurs d'interaction et bloque tout départ
+       ultérieur. Idempotent : peut être appelé n'importe quand. */
+    function killIntroSound(){
+      introSound.dead = true;
+      if (introSound.killTimer) { clearTimeout(introSound.killTimer); introSound.killTimer = null; }
+      disarmIntroSound();
+      if (introSound.ctx) {
+        var c = introSound.ctx; introSound.ctx = null;
+        try { c.close(); } catch(e){}
+      }
+    }
     function introEngineBurst(ctx, when, duration, progress){
       var dur = Math.max(0.35, duration);
       var p0 = Math.min(0.85, Math.max(0, progress || 0));
@@ -1005,9 +1030,13 @@
       lfo.start(when); lfo.stop(when + dur + 0.05);
     }
     function runIntroEngineSequence(ctx){
+      /* Hors fenêtre (ou verrou déjà tombé) : on ne joue RIEN et on
+         verrouille. Il n'existe volontairement AUCUNE branche qui
+         relance la séquence complète après la fin de l'intro. */
+      var elapsed = introElapsed();
+      if (introSound.dead || elapsed >= INTRO_WINDOW_S) { killIntroSound(); return; }
       var now = ctx.currentTime + 0.05;
       var gap = 0.06;
-      var elapsed = introSound.introStart ? ((window.performance && performance.now ? performance.now() : Date.now()) - introSound.introStart) / 1000 : 99;
       var total = 0;
       if (elapsed < 2) {
         var wait = 2 - elapsed, t1 = now + wait;
@@ -1019,16 +1048,19 @@
         introEngineBurst(ctx, now, rem1, 1 - rem1 / 2.6);
         introEngineBurst(ctx, now + rem1 + gap, 2.6, 0);
         total = rem1 + gap + 2.6;
-      } else if (elapsed < 7.2) {
+      } else {
         var rem2 = 7.2 - elapsed;
         introEngineBurst(ctx, now, rem2, 1 - rem2 / 2.6);
         total = rem2;
-      } else {
-        introEngineBurst(ctx, now, 2.6, 0);
-        introEngineBurst(ctx, now + 2.6 + gap, 2.6, 0);
-        total = 2.6 + gap + 2.6;
       }
-      setTimeout(function(){ try { ctx.close(); } catch(e){} }, Math.round((total + 0.4) * 1000));
+      /* Fin de séquence : fermeture du contexte ET verrou définitif —
+         plus aucun son possible pour ce chargement de page. */
+      setTimeout(function(){
+        introSound.dead = true;
+        disarmIntroSound();
+        if (introSound.ctx === ctx) introSound.ctx = null;
+        try { ctx.close(); } catch(e){}
+      }, Math.round((total + 0.4) * 1000));
     }
     function onFirstIntroInteraction(){ tryStartIntroSound(true); }
     function armIntroSound(){
@@ -1046,44 +1078,55 @@
       document.removeEventListener("keydown", onFirstIntroInteraction, true);
     }
     function tryStartIntroSound(fromGesture){
-      if (introSound.started || introSound.claimed) return;
+      /* Verrou tombé, déjà parti ou déjà réclamé : plus jamais rien. */
+      if (introSound.dead || introSound.started || introSound.claimed) return;
+      /* Fenêtre d'intro du premier chargement écoulée : le son est
+         abandonné pour ce chargement de page, quel que soit le clic. */
+      if (introElapsed() >= INTRO_WINDOW_S) { killIntroSound(); return; }
       var AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      if (!introSound.ctx) { try { introSound.ctx = new AC(); } catch(e){ return; } }
+      if (!AC) { killIntroSound(); return; }
+      if (!introSound.ctx) { try { introSound.ctx = new AC(); } catch(e){ killIntroSound(); return; } }
       var ctx = introSound.ctx;
-      if (ctx.state === "running") {
-        introSound.claimed = true; introSound.started = true;
-        disarmIntroSound(); runIntroEngineSequence(ctx); return;
-      }
-      if (!fromGesture) {
-        /* Son automatique bloqué : on ne force rien, on arme le départ
-           à la première interaction. Si le resume() finit par passer
-           (engagement préalable du visiteur), on démarre quand même. */
-        armIntroSound();
-        var p0 = null; try { p0 = ctx.resume(); } catch(e){}
-        if (p0 && p0.then) p0.then(function(){
-          if (ctx.state === "running" && !introSound.started && !introSound.claimed) {
-            introSound.claimed = true; introSound.started = true;
-            disarmIntroSound(); runIntroEngineSequence(ctx);
-          }
-        });
-        return;
-      }
-      introSound.claimed = true;
-      var p = null; try { p = ctx.resume(); } catch(e){}
       var launch = function(){
-        if (introSound.started) return;
-        if (ctx.state !== "running") { introSound.claimed = false; armIntroSound(); return; }
-        introSound.started = true; disarmIntroSound(); runIntroEngineSequence(ctx);
+        if (introSound.dead || introSound.started) return;
+        /* Re-vérification au moment réel du départ : si la fenêtre est
+           passée entre-temps, on verrouille DÉFINITIVEMENT. Si le
+           contexte est encore suspendu (resume() sans geste, ou geste
+           refusé), on ne démarre rien et on ne réinitialise AUCUN
+           garde-fou : les écouteurs restent armés seulement jusqu'à la
+           fin de la fenêtre, où le minuteur killTimer tue tout. */
+        if (introElapsed() >= INTRO_WINDOW_S) { killIntroSound(); return; }
+        if (ctx.state !== "running") return;
+        introSound.claimed = true; introSound.started = true;
+        disarmIntroSound(); runIntroEngineSequence(ctx);
       };
-      if (p && p.then) p.then(launch); else launch();
+      if (ctx.state === "running") { launch(); return; }
+      /* Son automatique bloqué : on arme le départ à la première
+         interaction, MAIS uniquement jusqu'à la fin de la fenêtre —
+         le minuteur killTimer (ci-dessous) désarme tout à 7,2 s. */
+      if (!fromGesture) armIntroSound();
+      var p = null; try { p = ctx.resume(); } catch(e){}
+      if (p && p.then) p.then(launch);
+      else if (fromGesture) launch();
     }
+    /* Fin de la fenêtre d'intro : si la séquence n'a pas démarré,
+       tout est fermé et désarmé — les écouteurs « première
+       interaction » ne survivent JAMAIS au-delà de l'intro. Si la
+       séquence est en cours, c'est sa propre fermeture (dans
+       runIntroEngineSequence) qui verrouille. */
+    introSound.killTimer = setTimeout(function(){
+      introSound.killTimer = null;
+      if (!introSound.started) killIntroSound();
+    }, Math.round(INTRO_WINDOW_S * 1000));
 
     /* Intro de la PAGE DES ACCÈS uniquement (la scène .duel du site ne
        change pas) : logo qui grandit, puis deux voitures DE FACE qui
        arrivent l'une après l'autre. Jouée une fois, sans boucle. */
     function introScene(){
-      introSound.introStart = (window.performance && performance.now) ? performance.now() : Date.now();
+      /* NE PAS toucher introSound.introStart ici : il est figé au
+         chargement de la page. Un re-rendu de la page des accès
+         (retour par la navigation) rejoue l'animation visuelle, mais
+         ne rouvre JAMAIS la fenêtre sonore. */
       /* Étincelles dorées réparties tout autour du rond du logo : 16
          positions sur un cercle un peu plus grand que le rond, chacune
          avec son délai (elles n'apparaissent qu'à partir de 2 s, quand le
@@ -1182,8 +1225,10 @@
       '</div></main>' + footer();
       window.scrollTo(0,0);
       /* Départ du bruitage d'intro (moteurs des deux voitures, voir
-         introEngineBurst) : tentative au chargement, sinon première
-         interaction. Une seule fois pour toute la session. */
+         introEngineBurst) : uniquement pendant la fenêtre d'intro du
+         PREMIER chargement de la page. Lors d'un retour sur cette page
+         par la navigation, cet appel ne fait rien : le verrou
+         introSound.dead (ou la fenêtre écoulée) bloque tout départ. */
       tryStartIntroSound(false);
     }
 
@@ -2915,6 +2960,16 @@
       var h = (location.hash || "#/").replace(/^#/, "");
       var path = h.split("?")[0];
       var query = h.split("?")[1] || "";
+      /* Quitter la page des accès = quitter l'intro : le bruitage est
+         tué immédiatement (contexte fermé, écouteurs retirés, verrou
+         définitif), même si la séquence était en cours. Le retour
+         ultérieur sur la page des accès ne peut donc jamais relancer
+         de son. */
+      var isHub = !(path === "/site" || path.indexOf("/site")===0 || path === "/boutique" || path === "/pieces" ||
+        path.indexOf("/piece/")===0 || path.indexOf("/vehicule/")===0 || path === "/recherche" ||
+        path.indexOf("/service/")===0 || path === "/cgv" || path === "/conditions-utilisation" ||
+        path === "/app" || path === "/client");
+      if (!isHub) killIntroSound();
       try {
         if (path === "/site" || path.indexOf("/site")===0) viewSite();
         else if (path === "/boutique") viewBoutique();
